@@ -14,7 +14,7 @@ IDENTITY = "Developer ID Installer: BDR Group (ABCDEFGHIJ)"
 
 
 class ManifestTests(unittest.TestCase):
-    def run_builder(self, attestation=None, dry=False):
+    def run_builder(self, attestation=None, dry=False, version="9.9.9", min_os="12.0"):
         source = (ROOT / ".github/workflows/sign-release.yml").read_text()
         code = source.split("      - name: Generate release artifact manifest\n", 1)[1]
         code = textwrap.dedent(code.split("python3 <<'PY'\n", 1)[1].split("          PY\n", 1)[0])
@@ -28,10 +28,13 @@ class ManifestTests(unittest.TestCase):
             if attestation:
                 (work / "attest/macos.tsv").write_text(asset + "\t" + attestation + "\n")
             official = work / "official.json"
-            official.write_text(json.dumps({"assets": [{"name": asset, "platformTrust": "release-workflow-produced"}]}))
+            source = {"name": asset, "platformTrust": "release-workflow-produced"}
+            if min_os is not None:
+                source["minOs"] = min_os
+            official.write_text(json.dumps({"assets": [source]}))
             env = {**os.environ, "DRY_RUN": str(dry).lower(), "WINDOWS_RAN": "false",
                    "MACOS_RAN": str(bool(attestation)).lower(), "OFFICIAL_MANIFEST_PATH": str(official),
-                   "GITHUB_REPOSITORY": "BDR-INFORMATICA/bdr-breeze-firma", "SIGN_VERSION": "9.9.9",
+                   "GITHUB_REPOSITORY": "BDR-INFORMATICA/bdr-breeze-firma", "SIGN_VERSION": version,
                    "SOURCE_COMMIT": "a" * 40}
             result = subprocess.run(["python3", "-c", code], cwd=tmp, env=env, capture_output=True, text=True)
             output = work / "release-assets/release-artifact-manifest.json"
@@ -59,6 +62,20 @@ class ManifestTests(unittest.TestCase):
         result, _ = self.run_builder("macos-developer-id-notarization-required\t" + IDENTITY + "\tXXXXXXXXXX")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("invalid macOS package signing identity", result.stderr)
+
+    def test_darwin_min_os_follows_official_manifest(self):
+        signed = "macos-developer-id-notarization-required\t" + IDENTITY + "\tABCDEFGHIJ"
+        for version in ("0.131.0-rc.1", "0.134.0"):
+            result, manifest = self.run_builder(signed, version=version, min_os="13.0")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(manifest["assets"][0].get("minOs"), "13.0")
+        for invalid in (None, "12.x", 12):
+            result, _ = self.run_builder(signed, version="0.131.0", min_os=invalid)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("no valid minOs", result.stderr)
+        result, manifest = self.run_builder(signed, version="0.130.0")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("minOs", manifest["assets"][0])
 
     def test_dry_run_keeps_unsigned_trust(self):
         result, manifest = self.run_builder("unsigned-dry-run", dry=True)
